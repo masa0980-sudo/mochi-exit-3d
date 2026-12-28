@@ -28,7 +28,11 @@ canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
 #guide div{width:46%;padding:14px 6px;border:2px dashed #fff8;border-radius:16px;background:#0005;font-size:15px;font-weight:800;line-height:1.5;text-align:center;text-shadow:0 1px 4px #000}
 #guide small{display:block;font-weight:600;font-size:12px;opacity:.85}
 #muteBtn{position:absolute;right:12px;top:max(12px,env(safe-area-inset-top));width:44px;height:44px;border-radius:50%;border:0;background:#0006;color:#fff;font-size:20px;display:none}
-#play.active #muteBtn{display:block}
+#play.active #muteBtn,#play.active #lookBtn{display:block}
+#lookBtn{position:absolute;right:12px;top:calc(max(12px,env(safe-area-inset-top)) + 54px);height:40px;border-radius:999px;border:0;background:#0006;color:#fff;font:inherit;font-weight:800;font-size:13px;padding:0 14px;display:none}
+.look{display:flex;align-items:center;gap:6px;margin:0 0 14px}
+.look button{font:inherit;font-weight:800;font-size:15px;padding:8px 16px;border-radius:999px;border:2px solid #ffce8a66;background:transparent;color:inherit}
+.look button.on{background:#ffbe6e;color:#2b1608;border-color:#ffbe6e}
 #toast{white-space:nowrap;position:absolute;left:50%;top:36%;transform:translateX(-50%);width:max-content;max-width:94vw;text-align:center;font-size:clamp(18px,5.6vw,32px);font-weight:900;text-shadow:0 2px 6px #000;background:#000b;border-radius:999px;padding:8px 22px;visibility:hidden;pointer-events:none}
 #toast.show{visibility:visible}
 #vig{position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 50%,#0000 55%,#0a050256 100%)}
@@ -43,6 +47,7 @@ canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
 #modal{position:absolute;inset:0;background:#000b;display:none;align-items:center;justify-content:center;padding:20px;z-index:5}
 #modal.open{display:flex}
 #modal .card{background:#2a1c14;border-radius:18px;padding:22px;max-width:420px;line-height:1.8;font-size:15px;text-align:left}
+#modal .card{max-height:94vh;overflow-y:auto}
 #modal .card .btn{margin:6px 6px 0 0}
 #resultInfo{background:#0008;border-radius:16px;padding:14px 22px;min-width:260px;line-height:1.9;font-size:17px}
 #resultInfo .new{display:inline-block;margin-left:8px;padding:0 10px;border-radius:999px;background:#ffb000;color:#2b1608;font-weight:900;font-size:14px}
@@ -74,6 +79,7 @@ canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
   <div id="play" class="screen">
     <div id="hud">出口 <span id="exitNo">0</span></div>
     <button id="muteBtn" aria-label="音">🔊</button>
+    <button id="lookBtn" aria-label="見た目の切り替え">実写風</button>
     <div id="toast"></div>
     <div id="stick"><div id="knob"></div></div>
     <div id="guide"><div>👈 左をなぞる<small>上へなぞると前へ歩く</small></div><div>右をなぞる 👉<small>左右へなぞると見回す</small></div></div>
@@ -93,6 +99,7 @@ canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block}
     ・異変を見つけたら<b>引き返す</b>。何もなければ<b>そのまま奥へ進む</b>。<br>
     ・正解すると出口の番号が1つ増え、<b>8</b>になれば脱出。まちがえると<b>0</b>に戻ります。<br>
     ・操作: パソコンは WASD／矢印＋マウス。スマホは左で歩く・右で見回す。<br><br>
+    <div class="look"><b>見た目</b><button data-look="now">標準</button><button data-look="real">実写風</button><span id="lookNote"></span></div>
     <button class="btn sub" id="howZukan">見つけた異変を見る</button>
     <button class="btn sub" id="closeHow">とじる</button>
   </div></div>
@@ -262,6 +269,7 @@ function tuneQuality(dt) {
   // 倍率を変えるたびに描画バッファを作り直すので、その1コマが止まり視点が飛んで見える。
   // 上げ下げを繰り返さないよう、下げたら20秒はその倍率より上げず、上げるのは余裕が3秒続いたときだけにする
   let next = Quality.pr; Quality.hold = Math.max(0, (Quality.hold || 0) - 1);
+  if (fps < 45 && Look.real && Look.real.mirror) { Look.real.setMirror(false); Quality.skip = 0.5; return; }   // 実写風: まず床の映り込み（景色をもう1回描く）をやめる
   // 別作業でPCが急に重くなったときは、15%ずつでは追いつかず何秒もカクつく。重いほど一気に下げる
   if (fps < 45) { next = Math.max(Quality.min, Quality.pr * (fps < 25 ? 0.6 : fps < 35 ? 0.75 : 0.85)); Quality.hold = 20; Quality.good = 0; }
   else if (fps > 56) { Quality.good = (Quality.good || 0) + 1; if (Quality.hold === 0 && Quality.good >= 3) { next = Math.min(Quality.max, Quality.pr + 0.15); Quality.good = 0; } }
@@ -1213,13 +1221,29 @@ function disposeScene(s) {
   s.scene.traverse((o) => {
     if (o.isInstancedMesh) o.dispose();
     if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
-    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m.map && !m.map.userData.shared) m.map.dispose(); m.dispose(); });
+    if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { if (m.map && !m.map.userData.shared) m.map.dispose(); if (!m.userData.shared) m.dispose(); });
   });
 }
 function makeScene(signNum, anomaly) {
   const s = buildHall(signNum); s.signNum = signNum;
+  if (Look.real) Look.real.realize(s);                  // 実写風: 部品を作り込んだものへ置き換えてから、同じ異変を当てる
   if (anomaly) anomaly.apply(s);
+  if (Look.real) { Look.real.finish(s, anomaly && anomaly.id); s.real = true; }
   return s;
+}
+function draw(s) { if (s.real) Look.real.render(s, camera); else renderer.render(s.scene, camera); }
+// 見た目の切り替え（"now"=今の版 / "real"=実写風）。実写風のデータは選ばれたときだけ読み込む
+const EXPOSURE_NOW = renderer.toneMappingExposure;
+const Look = { name: "now", real: null, lib: null, busy: null };
+function setLook(name, onProgress) {
+  if (Look.busy) return Look.busy;
+  Look.busy = (async () => {
+    if (name === "real" && !Look.lib) Look.lib = await (await import("./real/real.js")).loadReal({ renderer, sharedCanvases, onProgress });
+    Look.name = name; Look.real = name === "real" ? Look.lib : null; renderer.toneMappingExposure = Look.real ? Look.real.exposure : EXPOSURE_NOW;
+    for (const k in zThumb) delete zThumb[k];           // 図鑑の画像は見た目ごとに作り直す
+    Quality.skip = 1; Quality.hold = 0; Quality.good = 0;
+  })().finally(() => { Look.busy = null; });
+  return Look.busy;
 }
 function setScene(s) { disposeScene(G.cur); G.cur = s; Quality.skip = 0.6; Sfx.flags.furinSilent = s.furinSilent; Sfx.flags.noEcho = s.noEcho; }
 function resetPlayer() { P.x = 0; P.z = SPAWN_Z; P.yaw = 0; P.pitch = 0; }
@@ -1318,15 +1342,15 @@ function showResult(ms) {
 const ZUKAN_VIEW = { mochi_in_hall: [-3, 0], light_dead: [3, 0], door_open: [9.2, -0.45], poster_gone: [11.6, -0.5], extra_lantern: [-1.2, 0.45], wall_red: [3, -0.6], poster_flipped: [11.6, -0.5], sign_wrong_num: [-5.2, 0],
   noren_gone: [8, 0.5], counter_gone: [6.2, 0.9], puddle: [1.5, 0], barrel_center: [-1.5, 0], two_mochi: [0.8, 0], lanterns_red: [8.5, 0.35],
   noren_swap: [8.8, 0.9], showcase_empty: [11.2, 0.9], furin_silent: [6.0, 0.6], sky_night: [3, 0.5], poster_swap: [3.8, -0.8], shop_dark: [3.4, 0.9], extra_pillar: [6.5, -0.45],
-  noren_short: [5.6, 0.9], dango_missing: [5.2, 1.1], menu_text: [-4.8, 1.0], door_knob: [-2.2, -0.8], poster_price: [10.4, -0.95], no_echo: [SPAWN_Z, 0], tanzaku_color: [6.0, 0.6], lamp_blue: [3, 0], stone_color: [6.4, 0] };
+  noren_short: [5.6, 0.9], dango_missing: [5.2, 1.1], menu_text: [-4.8, 1.0], door_knob: [-2.2, -0.8], poster_price: [10.4, -0.95], no_echo: [SPAWN_Z, 0], tanzaku_color: [6.0, 0.6], lamp_blue: [7.8, 0], stone_color: [6.4, 0] };
 const zThumb = {};
 function thumbOf(id) {
   if (zThumb[id]) return zThumb[id];
   const [z, yaw] = ZUKAN_VIEW[id] || [SPAWN_Z, 0], a = ANOMALIES.find((x) => x.id === id), s = makeScene(3, a);
   renderer.setPixelRatio(1); renderer.setSize(640, 400, false); camera.aspect = 1.6; camera.fov = 70; camera.updateProjectionMatrix();
-  camera.position.set(0, EYE, z); camera.rotation.set(0, yaw, 0); renderer.render(s.scene, camera);
+  camera.position.set(0, EYE, z); camera.rotation.set(0, yaw, 0); draw(s);
   const url = canvas.toDataURL("image/jpeg", 0.85); disposeScene(s); resize();
-  if (G.cur && G.running) renderer.render(G.cur.scene, camera);
+  if (G.cur && G.running) draw(G.cur);
   zThumb[id] = Promise.resolve(url); return zThumb[id];
 }
 function openZukan() {
@@ -1448,7 +1472,7 @@ function frame(now) {
   }
   updateEnding(now);
   Sfx.listen(P.x, EYE, P.z, P.yaw);
-  if (G.cur) renderer.render(G.cur.scene, camera);
+  if (G.cur) draw(G.cur);
   tuneQuality(dt);
 }
 
@@ -1465,10 +1489,30 @@ $("zClose").addEventListener("pointerdown", () => $("zukan").classList.remove("o
 const muteBtn = $("muteBtn"); const syncMute = () => { muteBtn.textContent = Sfx.muted ? "🔇" : "🔊"; }; syncMute();
 muteBtn.addEventListener("pointerdown", (e) => { e.stopPropagation(); Sfx.ensure(); Sfx.setMuted(!Sfx.muted); syncMute(); });
 
+// 見た目の切り替え。遊んでいる途中でも、同じ通路・同じ異変のまま入れ替える
+function syncLook(note = "") {
+  document.querySelectorAll("[data-look]").forEach((b) => b.classList.toggle("on", b.dataset.look === Look.name));
+  $("lookBtn").textContent = Look.name === "real" ? "標準に戻す" : "実写風にする"; $("lookNote").textContent = note;
+}
+async function chooseLook(name) {
+  if (Look.busy || name === Look.name) return;
+  const tell = (m, ms) => { syncLook(m); if (G.phase === "intro" || G.phase === "play") toast(m, ms); };
+  try {
+    if (name === "real" && !Look.lib) tell("読み込み中…", 60000);
+    await setLook(name, (k) => { $("lookNote").textContent = `読み込み中… ${Math.round(k * 100)}%`; });
+  } catch (e) { console.warn(e); tell("実写風を読み込めませんでした", 2600); return; }
+  Store.set("look", name); tell("", 1); $("toast").classList.remove("show");
+  if (G.cur && !G.busy && (G.phase === "intro" || G.phase === "play")) setScene(makeScene(G.phase === "intro" ? 0 : G.exitNo, G.anomaly));
+}
+document.querySelectorAll("[data-look]").forEach((b) => b.addEventListener("pointerdown", () => chooseLook(b.dataset.look)));
+$("lookBtn").addEventListener("pointerdown", (e) => { e.stopPropagation(); chooseLook(Look.name === "real" ? "now" : "real"); });
+syncLook(); if (Store.get("look", "now") === "real") chooseLook("real");
+
 /* ===== 10. テストフック ===== */
 window.__exit3d = {
   anomalies: ANOMALIES.map((a) => ({ id: a.id, level: a.level, desc: a.desc })),
   endingState: () => G.ending ? { sc: G.ending.s.mochi.scale.x, y: G.ending.s.mochi.position.y, rx: G.ending.s.mochi.rotation.x, vis: G.ending.s.mochi.visible, glow: +getComputedStyle($("glow")).opacity } : null,
+  setLook, chooseLook, look: () => Look, dev: { THREE, buildHall, sharedCanvases },       // 実写風モードの焼き付け用データの書き出し（real/src/export_hall.cjs）
   store: Store, showResult, startEnding, openZukan, ambient: () => Sfx.ambient, zukanView: ZUKAN_VIEW,
   info: () => ({ textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, programs: renderer.info.programs ? renderer.info.programs.length : 0, calls: renderer.info.render.calls }),
   loopErrors: () => loopErrors,                     // 描画ループで握りつぶした例外の件数（0 が正常）
@@ -1480,9 +1524,13 @@ window.__exit3d = {
   setYaw: (y) => { P.yaw = y; },
   mouseLook: (x, y) => mouseLook(x, y),             // ポインターロック無しでマウスの移動量を流す（外れ値除去・ならしの検証用）
   skipIntro: () => { if (G.phase === "intro") { G.phase = "play"; nextScene(); } },
+  shot(id, z, x = 0, yaw = 0, pitch = 0) {           // 好きな位置から1枚描く（見た目の確認用）
+    const s = makeScene(3, id ? ANOMALIES.find((a) => a.id === id) : null); camera.position.set(x, EYE, z); camera.rotation.set(pitch, yaw, 0); draw(s);
+    const url = canvas.toDataURL("image/jpeg", 0.9); disposeScene(s); return url;
+  },
   renderOnly(id, yaw = 0, z = SPAWN_Z) {            // 判定に触れず、その異変だけ描いた画像を返す（視認性の差分検証用）
     const a = id ? ANOMALIES.find((x) => x.id === id) : null, s = makeScene(3, a);
-    camera.position.set(0, EYE, z); camera.rotation.set(0, yaw, 0); renderer.render(s.scene, camera);
+    camera.position.set(0, EYE, z); camera.rotation.set(0, yaw, 0); draw(s);
     const url = canvas.toDataURL("image/png"); disposeScene(s); return url;
   },
 };
